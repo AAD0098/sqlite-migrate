@@ -1,4 +1,6 @@
 import sqlite3
+from io import StringIO
+from batch import import_csv
 import subprocess
 import sys
 import tempfile
@@ -76,3 +78,51 @@ class Operations(unittest.TestCase):
         file.write_text("CREATE TABLE a(id);")
         (self.root / "002.sql").write_text("BAD SQL;")
         self.assertNotEqual(run("apply").returncode, 0)
+
+    def test_streaming(self):
+        self.conn.execute("CREATE TABLE rows(n INTEGER UNIQUE)")
+        errors = []
+        stream = StringIO("n\n1\n2\nbad\n2\n3\n")
+        result = import_csv(
+            self.conn,
+            "INSERT INTO rows VALUES (?)",
+            stream,
+            lambda row: (int(row["n"]),),
+            chunk_size=2,
+            max_error_rate=0.4,
+            on_error=errors.append,
+        )
+        self.assertTrue(result["aborted"])
+        self.assertEqual([e["row"] for e in errors], [3, 4])
+        self.assertEqual(result["succeeded"], 2)
+        self.assertEqual(stream.read().strip(), "3")
+
+    def test_verify_and_preview(self):
+        def run(*args):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).with_name("cli.py")),
+                    args[0],
+                    str(self.db),
+                    str(self.root),
+                    *args[1:],
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        a, b = self.root / "a.sql", self.root / "b.sql"
+        a.write_text("CREATE TABLE sample(id);")
+        b.write_text("SELECT 1;")
+        self.assertIn("CREATE TABLE sample", run("apply", "--dry-run").stdout)
+        self.assertEqual(run("apply").returncode, 0)
+        self.assertEqual(run("verify").returncode, 0)
+        a.write_text("SELECT 2;")
+        b.unlink()
+        report = run("verify")
+        self.assertEqual(report.returncode, 1)
+        self.assertIn("Checksum mismatch for migration a", report.stderr)
+        self.assertIn("Missing migration b", report.stderr)

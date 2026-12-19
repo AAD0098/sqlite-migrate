@@ -38,3 +38,11 @@ Pass import_rows in batch.py a connection, parameterized INSERT statement,
 iterable of rows and a validator returning bind parameters. Raise ValueError
 for bad input. Row numbers start at one. Set dry_run=True to exercise database
 constraints and roll back the batch. Use normal SQLite conflict handling.
+
+Run python cli.py verify app.db migrations to report every missing or modified
+historical script. The apply --dry-run command prints pending SQL without executing it.
+
+batch.import_csv accepts an open text stream with a header. Its validator receives
+a dictionary for each record. Pass on_error to stream diagnostics with one-based
+data row numbers. The optional max_error_rate is checked after each chunk.
+Completed chunks remain imported when the threshold is exceeded.
