@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from migrations import Migration, apply_migrations
+from migrations import Migration, apply_migrations, pending_migrations
 
 
 INITIAL = [
@@ -11,6 +11,24 @@ INITIAL = [
 
 
 class TestMigrations(unittest.TestCase):
+    def test_invalid_lists_are_rejected_before_any_sql(self):
+        cases = [
+            (INITIAL + [INITIAL[0]], "Duplicate migration 001"),
+            (INITIAL[::-1], "Out of order migration 001 after 002"),
+            (INITIAL + [Migration("003", "empty", "")], "Empty SQL for migration 003"),
+            (INITIAL + [Migration("003", "blank", " \n\t")], "Empty SQL for migration 003"),
+        ]
+        for operation in (pending_migrations, apply_migrations):
+            for scripts, message in cases:
+                with self.subTest(operation=operation.__name__, message=message):
+                    conn = sqlite3.connect(":memory:")
+                    self.addCleanup(conn.close)
+                    statements = []
+                    conn.set_trace_callback(statements.append)
+                    with self.assertRaisesRegex(ValueError, message):
+                        operation(conn, scripts)
+                    self.assertEqual(statements, [])
+
     def test_apply_is_idempotent(self):
         conn = sqlite3.connect(":memory:")
         self.assertEqual(apply_migrations(conn, INITIAL), ["001", "002"])
