@@ -31,7 +31,29 @@ def ensure_migrations_table(conn: sqlite3.Connection) -> None:
         """)
 
 
+def _validated_migrations(migrations):
+    """Check the entire input in lexical version order before touching SQLite."""
+    scripts = tuple(migrations)
+    seen = set()
+    previous = None
+    for migration in scripts:
+        version = migration.version
+        if version in seen:
+            raise ValueError(f"Duplicate migration {version}")
+        if previous is not None and version < previous:
+            raise ValueError(f"Out of order migration {version} after {previous}")
+        if not migration.sql.strip():
+            raise ValueError(f"Empty SQL for migration {version}")
+        seen.add(version)
+        previous = version
+    return scripts
+
+
 def pending_migrations(conn, migrations):
+    return _pending_migrations(conn, _validated_migrations(migrations))
+
+
+def _pending_migrations(conn, migrations):
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
     ).fetchone()
@@ -39,12 +61,8 @@ def pending_migrations(conn, migrations):
         dict(conn.execute("SELECT version, checksum FROM schema_migrations")) if exists else {}
     )
     pending = []
-    seen = set()
     for migration in migrations:
         version = migration.version
-        if version in seen:
-            raise ValueError(f"Duplicate migration {version}")
-        seen.add(version)
         if version not in existing:
             pending.append(migration)
         elif existing[version] != migration.checksum:
@@ -56,6 +74,7 @@ def apply_migrations(conn: sqlite3.Connection, migrations: Sequence[Migration]) 
     """Use a dedicated connection and trusted SQL scripts without transaction commands."""
     if conn.in_transaction:
         raise ValueError("An idle connection is required")
+    scripts = _validated_migrations(migrations)
     owner = uuid4().hex
     timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     conn.execute("PRAGMA busy_timeout = 0")
@@ -75,7 +94,7 @@ def apply_migrations(conn: sqlite3.Connection, migrations: Sequence[Migration]) 
     try:
         ensure_migrations_table(conn)
         applied = []
-        for migration in pending_migrations(conn, migrations):
+        for migration in _pending_migrations(conn, scripts):
             # executescript commits a pre-existing transaction, so begin inside the script.
             conn.executescript("BEGIN;\n" + migration.sql)
             conn.execute(
