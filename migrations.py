@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from time import perf_counter_ns
 from uuid import uuid4
 from dataclasses import dataclass
 from typing import Sequence
@@ -26,9 +27,13 @@ def ensure_migrations_table(conn: sqlite3.Connection) -> None:
             version TEXT PRIMARY KEY,
             description TEXT NOT NULL,
             checksum TEXT NOT NULL,
-            applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+            applied_at TEXT NOT NULL DEFAULT (datetime('now')),
+            duration_ms REAL
         )
         """)
+    columns = {row[1].lower() for row in conn.execute("PRAGMA table_info(schema_migrations)")}
+    if "duration_ms" not in columns:
+        conn.execute("ALTER TABLE schema_migrations ADD COLUMN duration_ms REAL")
 
 
 def _validated_migrations(migrations):
@@ -96,10 +101,13 @@ def apply_migrations(conn: sqlite3.Connection, migrations: Sequence[Migration]) 
         applied = []
         for migration in _pending_migrations(conn, scripts):
             # executescript commits a pre-existing transaction, so begin inside the script.
+            started = perf_counter_ns()
             conn.executescript("BEGIN;\n" + migration.sql)
+            duration_ms = (perf_counter_ns() - started) / 1_000_000
             conn.execute(
-                "INSERT INTO schema_migrations (version, description, checksum) VALUES (?, ?, ?)",
-                (migration.version, migration.description, migration.checksum),
+                "INSERT INTO schema_migrations (version, description, checksum, duration_ms) "
+                "VALUES (?, ?, ?, ?)",
+                (migration.version, migration.description, migration.checksum, duration_ms),
             )
             conn.execute("COMMIT")
             applied.append(migration.version)

@@ -6,6 +6,12 @@ DS Project 4 - Public repository with tracked engineering issues.
 
 `migrations.py` applies versioned SQLite migrations idempotently and verifies SHA-256 checksums against `schema_migrations`.
 
+Each successful migration records its SQL execution time in
+`schema_migrations.duration_ms` as fractional milliseconds. The timer excludes
+the history insert and commit. Applying migrations upgrades older history
+tables automatically. Previous rows keep a NULL duration because their runtime
+is unknown. Status and dry-run checks leave the schema unchanged.
+
 ## Rollback / Forward-Fix Policy
 
 - Never edit an already-applied migration; checksum verification will fail loudly.

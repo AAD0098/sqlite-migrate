@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from migrations import Migration, apply_migrations, pending_migrations
 
@@ -36,6 +37,35 @@ class TestMigrations(unittest.TestCase):
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         self.assertTrue({"schema_migrations", "users", "notes"}.issubset(tables))
 
+    def test_duration_is_measured_per_script_and_preserved_on_rerun(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        with patch("migrations.perf_counter_ns", side_effect=[0, 250_000, 9_000_000, 21_500_000]):
+            apply_migrations(conn, INITIAL)
+            self.assertEqual(apply_migrations(conn, INITIAL), [])
+        rows = conn.execute("SELECT version, duration_ms FROM schema_migrations ORDER BY version")
+        self.assertEqual(rows.fetchall(), [("001", 0.25), ("002", 12.5)])
+
+    def test_legacy_history_is_upgraded_only_on_apply(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("""CREATE TABLE schema_migrations (
+            version TEXT PRIMARY KEY, description TEXT NOT NULL, checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        first = INITIAL[0]
+        conn.execute(first.sql)
+        conn.execute(
+            "INSERT INTO schema_migrations (version, description, checksum) VALUES (?, ?, ?)",
+            (first.version, first.description, first.checksum),
+        )
+        conn.commit()
+        self.assertEqual(pending_migrations(conn, INITIAL), INITIAL[1:])
+        self.assertEqual(len(conn.execute("PRAGMA table_info(schema_migrations)").fetchall()), 4)
+        with patch("migrations.perf_counter_ns", return_value=100):
+            self.assertEqual(apply_migrations(conn, INITIAL), ["002"])
+        rows = conn.execute("SELECT version, duration_ms FROM schema_migrations ORDER BY version")
+        self.assertEqual(rows.fetchall(), [("001", None), ("002", 0.0)])
+
     def test_checksum_mismatch_raises(self):
         conn = sqlite3.connect(":memory:")
         apply_migrations(conn, INITIAL)
@@ -53,8 +83,9 @@ class TestMigrations(unittest.TestCase):
         ]
         with self.assertRaises(sqlite3.OperationalError):
             apply_migrations(conn, bad)
-        recorded = [r[0] for r in conn.execute("SELECT version FROM schema_migrations").fetchall()]
-        self.assertEqual(recorded, ["001"])
+        recorded = conn.execute("SELECT version, duration_ms FROM schema_migrations").fetchall()
+        self.assertEqual([row[0] for row in recorded], ["001"])
+        self.assertGreaterEqual(recorded[0][1], 0)
 
 
 if __name__ == "__main__":
